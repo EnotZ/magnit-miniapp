@@ -16,6 +16,7 @@
       --border: rgba(128, 128, 128, 0.16);
       --green: #22c55e;
       --red: #ef4444;
+      --gold: #f59e0b;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -69,7 +70,7 @@
       display: flex;
       gap: 6px;
       overflow-x: auto;
-      padding-bottom: 8px;
+      padding-bottom: 7px;
       scrollbar-width: none;
     }
     .chips::-webkit-scrollbar { display: none; }
@@ -90,6 +91,13 @@
       background: var(--accent);
       color: var(--accent-text);
       border-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .chip.toggle-active {
+      background: var(--green);
+      color: #fff;
+      border-color: var(--green);
       font-weight: 600;
     }
 
@@ -126,6 +134,10 @@
       position: relative;
     }
 
+    .card.watched-card {
+      border-color: var(--gold);
+    }
+
     .img-wrap {
       position: relative;
       width: 100%;
@@ -143,16 +155,41 @@
       object-fit: contain;
     }
 
-    .badge-disc {
+    .badges-top-left {
       position: absolute;
       top: 8px;
       left: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      align-items: flex-start;
+    }
+
+    .badge-disc {
       background: var(--red);
       color: #fff;
       font-weight: 700;
       font-size: 12px;
       padding: 3px 7px;
       border-radius: 8px;
+    }
+
+    .badge-new {
+      background: var(--green);
+      color: #fff;
+      font-weight: 700;
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+
+    .badge-watch {
+      background: var(--gold);
+      color: #111;
+      font-weight: 700;
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 6px;
     }
 
     .badge-qty {
@@ -299,7 +336,7 @@
     .modal {
       background: var(--bg);
       width: 100%;
-      max-height: 80vh;
+      max-height: 82vh;
       border-radius: 18px 18px 0 0;
       padding: 16px;
       overflow-y: auto;
@@ -312,12 +349,32 @@
       margin-bottom: 12px;
     }
 
+    .store-group {
+      margin-bottom: 16px;
+    }
+
+    .store-group-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--card);
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+
+    .store-group-sum {
+      color: var(--accent);
+    }
+
     .cart-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
-      padding: 10px 0;
+      padding: 9px 4px;
       border-bottom: 1px solid var(--border);
       font-size: 13px;
     }
@@ -398,11 +455,17 @@
   </div>
 
   <div class="chips" id="storeChips"></div>
+
   <div class="chips" id="catChips">
     <div class="chip active" data-cat="all">Всё годное</div>
     <div class="chip" data-cat="food">🍔 Пожрать</div>
     <div class="chip" data-cat="drinks">🥤 Напитки</div>
     <div class="chip" data-cat="other">🛠 Хозлут</div>
+  </div>
+
+  <div class="chips">
+    <div class="chip" id="toggleNew">✨ Новинки (24ч)</div>
+    <div class="chip" id="toggleUnder100">💸 До 100 ₽</div>
   </div>
 
   <div class="stats-line">
@@ -438,11 +501,13 @@
   let itemsMap = new Map();
   let activeStore = "all";
   let activeCat = "all";
+  let onlyNew = false;
+  let onlyUnder100 = false;
+
   let hiddenIds = new Set(JSON.parse(localStorage.getItem("hidden_deals") || "[]"));
   let cart = JSON.parse(localStorage.getItem("deal_cart") || "{}");
   let checkedInStore = new Set();
 
-  // Совместимость со старым списком, где не было поля count
   Object.values(cart).forEach(item => {
     if (!item.count || item.count < 1) item.count = 1;
   });
@@ -453,6 +518,12 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function isNewItem(item) {
+    if (!item.first_seen) return false;
+    const nowSec = Math.floor(Date.now() / 1000);
+    return (nowSec - item.first_seen) <= 86400;
   }
 
   function saveState() {
@@ -521,32 +592,55 @@
 
   function renderCartModal() {
     const list = document.getElementById("cartList");
-    const items = Object.entries(cart);
-    if (!items.length) {
+    const entries = Object.entries(cart);
+    if (!entries.length) {
       document.getElementById("modalBg").style.display = "none";
       return;
     }
-    list.innerHTML = items.map(([key, item]) => {
-      const cnt = item.count || 1;
-      const lineSum = (item.price * cnt).toFixed(2);
-      const maxQty = item.qty || 99;
-      return `
-        <div class="cart-item ${checkedInStore.has(key) ? "done" : ""}">
-          <div class="cart-info" onclick="toggleCheck('${key}')">
-            <div><b>${esc(item.name)}</b></div>
-            <div style="color:var(--hint);font-size:12px;">${esc(item.store_addr)} · ${item.price.toFixed(2)} ₽ (ост. ${item.qty} шт.)</div>
+
+    // Группировка по магазинам
+    const groups = new Map();
+    entries.forEach(([key, item]) => {
+      const addr = item.store_addr || "Магазин";
+      if (!groups.has(addr)) groups.set(addr, []);
+      groups.get(addr).push([key, item]);
+    });
+
+    let html = "";
+    groups.forEach((groupItems, addr) => {
+      const storeSum = groupItems.reduce((acc, [, i]) => acc + i.price * (i.count || 1), 0);
+      html += `
+        <div class="store-group">
+          <div class="store-group-head">
+            <span>📍 ${esc(addr)}</span>
+            <span class="store-group-sum">~${Math.round(storeSum)} ₽</span>
           </div>
-          <div class="cart-right">
-            <div style="font-weight:700;white-space:nowrap;">${lineSum} ₽</div>
-            <div class="modal-qty">
-              <button onclick="changeQty('${key}', -1, event)">−</button>
-              <span>${cnt}</span>
-              <button onclick="changeQty('${key}', 1, event)" ${cnt >= maxQty ? "disabled" : ""}>+</button>
+      `;
+      groupItems.forEach(([key, item]) => {
+        const cnt = item.count || 1;
+        const lineSum = (item.price * cnt).toFixed(2);
+        const maxQty = item.qty || 99;
+        html += `
+          <div class="cart-item ${checkedInStore.has(key) ? "done" : ""}">
+            <div class="cart-info" onclick="toggleCheck('${key}')">
+              <div><b>${esc(item.name)}</b></div>
+              <div style="color:var(--hint);font-size:12px;">${item.price.toFixed(2)} ₽ · ост. ${item.qty} шт.</div>
+            </div>
+            <div class="cart-right">
+              <div style="font-weight:700;white-space:nowrap;">${lineSum} ₽</div>
+              <div class="modal-qty">
+                <button onclick="changeQty('${key}', -1, event)">−</button>
+                <span>${cnt}</span>
+                <button onclick="changeQty('${key}', 1, event)" ${cnt >= maxQty ? "disabled" : ""}>+</button>
+              </div>
             </div>
           </div>
-        </div>
-      `;
-    }).join("");
+        `;
+      });
+      html += `</div>`;
+    });
+
+    list.innerHTML = html;
   }
 
   window.toggleCheck = (key) => {
@@ -572,6 +666,8 @@
       if (hiddenIds.has(key)) return false;
       if (activeStore !== "all" && item.store_code !== activeStore) return false;
       if (activeCat !== "all" && item.category !== activeCat) return false;
+      if (onlyNew && !isNewItem(item)) return false;
+      if (onlyUnder100 && item.price > 100) return false;
       if (q && !item.name.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -610,10 +706,14 @@
         : `<button class="btn-add" onclick="changeQty('${key}', 1, event)">+ В список</button>`;
 
       return `
-        <div class="card">
+        <div class="card ${item.watched ? "watched-card" : ""}">
           <div class="img-wrap" onclick="openProduct('${item.url}')">
             ${imgTag}
-            <div class="badge-disc">-${item.discount}%</div>
+            <div class="badges-top-left">
+              <div class="badge-disc">-${item.discount}%</div>
+              ${isNewItem(item) ? `<div class="badge-new">NEW</div>` : ""}
+              ${item.watched ? `<div class="badge-watch">🎯 РАДАР</div>` : ""}
+            </div>
             <div class="badge-qty">${item.qty} шт.</div>
             <button class="btn-hide" onclick="toggleHide('${key}', event)" title="Скрыть">✕</button>
           </div>
@@ -674,6 +774,18 @@
       render();
     };
   });
+
+  document.getElementById("toggleNew").onclick = (e) => {
+    onlyNew = !onlyNew;
+    e.target.classList.toggle("toggle-active", onlyNew);
+    render();
+  };
+
+  document.getElementById("toggleUnder100").onclick = (e) => {
+    onlyUnder100 = !onlyUnder100;
+    e.target.classList.toggle("toggle-active", onlyUnder100);
+    render();
+  };
 
   document.getElementById("searchInput").oninput = render;
   document.getElementById("sortSelect").onchange = render;
